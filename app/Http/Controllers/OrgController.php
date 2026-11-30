@@ -1098,6 +1098,7 @@ class OrgController extends Controller
                 'recipients' => $result['recipients'],
                 'emails' => $result['emails'],
                 'sms_accepted' => $smsResult['accepted'] ?? 0,
+                'sms_queued' => $smsResult['queued'] ?? 0,
                 'sms_outcome_unknown' => $smsResult['unknown'] ?? 0,
                 'sms_type' => $smsResult ? $data['sms_type'] : null,
             ],
@@ -1117,12 +1118,17 @@ class OrgController extends Controller
                 $success .= ' This SMS announcement was already processed and was not sent again.';
             } elseif ($smsResult['accepted'] > 0) {
                 $success .= ' IPROG accepted '.$smsResult['accepted'].' SMS message'.($smsResult['accepted'] === 1 ? '' : 's').' for processing; delivery is not confirmed yet.';
+                if ($smsResult['queued'] > 0) {
+                    $success .= ' '.$smsResult['queued'].' SMS message'.($smsResult['queued'] === 1 ? ' is' : 's are').' queued for delivery.';
+                }
                 if ($smsResult['not_sent'] > 0) {
                     $success .= ' '.$smsResult['not_sent'].' eligible SMS message'.($smsResult['not_sent'] === 1 ? ' was' : 's were').' not accepted.';
                 }
                 if ($smsResult['unknown'] > 0) {
                     $success .= ' '.$smsResult['unknown'].' SMS outcome'.($smsResult['unknown'] === 1 ? ' is' : 's are').' unknown; do not resend until status is checked.';
                 }
+            } elseif ($smsResult['queued'] > 0) {
+                $success .= ' '.$smsResult['queued'].' SMS message'.($smsResult['queued'] === 1 ? ' is' : 's are').' queued for delivery; delivery is not confirmed yet.';
             } elseif ($smsResult['eligible'] === 0) {
                 $success .= ' No selected volunteer met the SMS consent and valid mobile-number requirements; no SMS was sent.';
             } elseif ($smsResult['unknown'] > 0) {

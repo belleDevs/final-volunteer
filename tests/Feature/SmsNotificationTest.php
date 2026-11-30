@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\SendSmsAnnouncementDelivery;
 use App\Mail\RegistrationOtpMail;
 use App\Models\Assignment;
 use App\Models\Event;
 use App\Models\SmsAnnouncement;
+use App\Models\SmsAnnouncementDelivery;
 use App\Models\User;
 use App\Support\RegistrationOtp;
 use App\Support\SmsDeliveryResult;
@@ -15,14 +17,23 @@ use App\Support\IprogSmsTransport;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as ClientRequest;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 class SmsNotificationTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config(['queue.connections.database.driver' => 'sync']);
+    }
 
     public function test_registration_saves_mobile_number_with_sms_disabled_by_default(): void
     {
@@ -219,6 +230,75 @@ class SmsNotificationTest extends TestCase
         $this->assertDatabaseHas('sms_announcements', [
             'sms_type' => 'urgent_event_cancellation',
             'status' => 'pending_delivery',
+        ]);
+    }
+
+    public function test_sms_notification_request_queues_delivery_and_worker_records_provider_acceptance(): void
+    {
+        Mail::fake();
+        config(['queue.connections.database.driver' => 'database']);
+        $transport = $this->fakeSmsTransport();
+        $organization = $this->organization();
+        $volunteer = $this->volunteer($organization, [
+            'phone' => '09123456789',
+            'sms_notifications_enabled' => true,
+        ]);
+        $data = $this->announcementData([$volunteer->id], 'recruitment');
+
+        $this->actingAs($organization)->post(route('org.notifications.send'), $data)
+            ->assertRedirect(route('org.dashboard', ['section' => 'notifications']))
+            ->assertSessionHas('success', fn (string $message): bool => str_contains($message, '1 SMS message is queued for delivery'));
+
+        $delivery = SmsAnnouncementDelivery::firstOrFail();
+        $this->assertSame('queued', $delivery->status);
+        $this->assertSame(0, SmsAnnouncement::firstOrFail()->accepted_count);
+        $this->assertSame([], $transport->messages);
+        $this->assertDatabaseHas('jobs', ['queue' => 'sms']);
+
+        Artisan::call('queue:work', [
+            'connection' => 'database',
+            '--queue' => 'sms',
+            '--once' => true,
+            '--tries' => 1,
+            '--timeout' => 25,
+        ]);
+
+        $this->assertCount(1, $transport->messages);
+        $this->assertDatabaseHas('sms_announcement_deliveries', [
+            'id' => $delivery->id,
+            'status' => 'accepted',
+            'provider_message_id' => 'test-message-1',
+        ]);
+        $this->assertSame(1, SmsAnnouncement::firstOrFail()->accepted_count);
+    }
+
+    public function test_queued_sms_is_excluded_if_the_volunteer_opts_out_before_delivery(): void
+    {
+        Queue::fake();
+        $transport = $this->fakeSmsTransport();
+        $organization = $this->organization();
+        $volunteer = $this->volunteer($organization, [
+            'phone' => '09123456789',
+            'sms_notifications_enabled' => true,
+        ]);
+
+        app(\App\Support\SmsAnnouncementService::class)->send(
+            $organization,
+            'recruitment',
+            'Community activity update',
+            'Please review this volunteer announcement.',
+            collect([$volunteer]),
+            (string) \Illuminate\Support\Str::uuid()
+        );
+        $delivery = SmsAnnouncementDelivery::firstOrFail();
+        $volunteer->update(['sms_notifications_enabled' => false]);
+
+        (new SendSmsAnnouncementDelivery($delivery->id))->handle(app(\App\Support\SmsAnnouncementService::class));
+
+        $this->assertSame([], $transport->messages);
+        $this->assertDatabaseHas('sms_announcement_deliveries', [
+            'id' => $delivery->id,
+            'status' => 'excluded_no_consent',
         ]);
     }
 

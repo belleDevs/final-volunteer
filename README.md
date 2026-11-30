@@ -107,7 +107,8 @@ To configure IPROG SMS:
 1. Register at [iprogsms.com/register](https://www.iprogsms.com/register), complete any required account verification and SMS template approval, then copy the token from [iprogsms.com/account/token](https://www.iprogsms.com/account/token).
 2. Set Railway variables `SMS_PROVIDER=iprog` and `IPROG_SMS_API_TOKEN=<your account token>`. Do not commit the token or put it in a frontend setting.
 3. After reviewing and approving the additive SMS status-tracking migration, run `php artisan migrate` on the deployment and ensure Laravel's scheduler is running (`php artisan schedule:run` every minute). The scheduler checks IPROG status every five minutes.
-4. A volunteer must have a valid Philippine mobile number and explicitly enable SMS. Select opted-in volunteers in Organization → Notifications and use only an approved SMS purpose.
+4. Configure `QUEUE_CONNECTION=database` and run a persistent Railway worker with `php artisan queue:work database --queue=sms --tries=1 --timeout=25`. SMS requests are queued so provider calls do not hold the organization web request open; the UI reports queued or provider-accepted status, never confirmed delivery until IPROG reports `delivered`.
+5. A volunteer must have a valid Philippine mobile number and explicitly enable SMS. Select opted-in volunteers in Organization → Notifications and use only an approved SMS purpose.
 
 IPROG accepts messages into its processing queue; that response is not proof of delivery. The app records the raw API/status responses and only counts a message as delivered if the status endpoint explicitly returns `delivered`. A provider `completed` status remains unconfirmed. Failed or ambiguous send outcomes are not automatically retried; use the recorded status before attempting another send.
 
