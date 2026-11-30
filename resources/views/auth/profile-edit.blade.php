@@ -112,9 +112,12 @@
                             @enderror
                         </div>
                         <div>
-                            <label class="block text-xs font-semibold text-slate-500" for="profile-phone">Phone</label>
+                            <label class="block text-xs font-semibold text-slate-500" for="profile-phone">{{ $user->role === 'volunteer' ? 'Mobile number' : 'Phone' }}</label>
                             <input id="profile-phone" type="text" name="phone" value="{{ old('phone', $user->phone) }}" placeholder="e.g. 09123456789"
                                    class="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-jci-blue focus:outline-none focus:ring-1 focus:ring-jci-blue dark:border-slate-700 dark:bg-slate-950">
+                            @if($user->role === 'volunteer')
+                                <p class="mt-1 text-[11px] text-slate-400">Changing this number turns off SMS consent until you opt in again in Settings.</p>
+                            @endif
                             @error('phone')
                                 <p class="mt-1 text-xs text-rose-500">{{ $message }}</p>
                             @enderror

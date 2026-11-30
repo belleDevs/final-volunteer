@@ -90,11 +90,28 @@ php artisan storage:link
 
 ### 8. Run Migrations & Seed Database
 
-Run database migrations to set up the tables and populate initial demo data (skills, events, users, and tasks):
+Run additive database migrations and populate initial demo data (skills, events, users, and tasks):
 
 ```bash
-php artisan migrate:fresh --seed
+php artisan migrate --seed
 ```
+
+For an existing database, use `php artisan migrate` to apply schema changes without deleting records. Do not use `migrate:fresh` on a database with data you need to keep.
+
+### SMS notifications
+
+Volunteer SMS consent is off by default. SMS is restricted to recruitment, activity call-outs, urgent event cancellations/schedule changes, time-sensitive task assignments, and important volunteer announcements. The IPROG SMS integration is selected with `SMS_PROVIDER=iprog`; keep the account token server-side in `IPROG_SMS_API_TOKEN` (for example, as a Railway variable). If the provider or token is not configured, no SMS is sent.
+
+To configure IPROG SMS:
+
+1. Register at [iprogsms.com/register](https://www.iprogsms.com/register), complete any required account verification and SMS template approval, then copy the token from [iprogsms.com/account/token](https://www.iprogsms.com/account/token).
+2. Set Railway variables `SMS_PROVIDER=iprog` and `IPROG_SMS_API_TOKEN=<your account token>`. Do not commit the token or put it in a frontend setting.
+3. After reviewing and approving the additive SMS status-tracking migration, run `php artisan migrate` on the deployment and ensure Laravel's scheduler is running (`php artisan schedule:run` every minute). The scheduler checks IPROG status every five minutes.
+4. A volunteer must have a valid Philippine mobile number and explicitly enable SMS. Select opted-in volunteers in Organization → Notifications and use only an approved SMS purpose.
+
+IPROG accepts messages into its processing queue; that response is not proof of delivery. The app records the raw API/status responses and only counts a message as delivered if the status endpoint explicitly returns `delivered`. A provider `completed` status remains unconfirmed. Failed or ambiguous send outcomes are not automatically retried; use the recorded status before attempting another send.
+
+The integration follows IPROG's [API documentation](https://www.iprogsms.com/api/v1/documentation) and [authentication guidance](https://www.iprogsms.com/auth.md). Gmail API email and in-app notices remain separate channels.
 
 ---
 
@@ -131,7 +148,7 @@ The public filesystem disk uses Railway's `RAILWAY_VOLUME_MOUNT_PATH` when avail
 
 ## 🔑 Default Test User Credentials
 
-After running `php artisan migrate:fresh --seed`, you can log in using any of the seeded accounts (Password for all test accounts is `password`):
+After seeding a new/demo database with `php artisan migrate --seed`, you can log in using any of the seeded accounts (Password for all test accounts is `password`):
 
 | Role | Email | Password | Description |
 | :--- | :--- | :--- | :--- |
@@ -144,7 +161,6 @@ After running `php artisan migrate:fresh --seed`, you can log in using any of th
 ## 🛠️ Common Useful Commands
 
 - **Clear Cache:** `php artisan cache:clear && php artisan config:clear && php artisan route:clear`
-- **Re-seed Database:** `php artisan migrate:fresh --seed`
 - **Production Build:** `npm run build`
 
 ---

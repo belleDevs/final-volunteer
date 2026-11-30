@@ -1,5 +1,6 @@
 <?php
 
+use App\Support\SmsAnnouncementStatusPoller;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -10,3 +11,7 @@ Artisan::command('inspire', function () {
 
 Schedule::command('audit:prune')->daily();
 Schedule::command('org:remind')->dailyAt('08:00');
+Schedule::call(fn () => app(SmsAnnouncementStatusPoller::class)->poll())
+    ->everyFiveMinutes()
+    ->name('sms-delivery-status-poll')
+    ->withoutOverlapping();

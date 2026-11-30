@@ -362,7 +362,7 @@ class AuthController extends Controller
                     $query->where('role', 'organization')->where('status', 'approved');
                 }),
             ],
-            'phone' => ['nullable', 'string', 'max:20'],
+            'phone' => ['nullable', 'string', 'max:20', 'regex:/^\+?[0-9\s().-]{7,20}$/'],
             'bio' => ['nullable', 'string', 'max:1000'],
             'application_message' => ['nullable', 'string', 'max:1000'],
             'skills' => ['nullable', 'array'],
@@ -938,6 +938,7 @@ class AuthController extends Controller
         if ($user->role === 'volunteer') {
             $rules['interests'] = ['nullable', 'string', 'max:1000'];
             $rules['volunteer_experience'] = ['nullable', 'string', 'max:2000'];
+            $rules['phone'] = ['nullable', 'string', 'max:20', 'regex:/^\+?[0-9\s().-]{7,20}$/'];
         }
 
         if ($user->role === 'organization') {
@@ -956,9 +957,13 @@ class AuthController extends Controller
             'task_reward' => $user->task_reward,
         ];
 
+        $phoneChanged = trim((string) $user->phone) !== trim((string) ($data['phone'] ?? ''));
         $user->name = $data['name'];
         $user->email = $data['email'];
         $user->phone = $data['phone'] ?? null;
+        if ($user->role === 'volunteer' && $phoneChanged) {
+            $user->sms_notifications_enabled = false;
+        }
         if ($request->exists('bio')) {
             $user->bio = $data['bio'] ?? null;
         }
@@ -997,7 +1002,10 @@ class AuthController extends Controller
             'task_reward' => $user->task_reward,
         ];
 
-        if ($before !== $after || $request->hasFile('profile_photo')) {
+        if ($before !== $after || $phoneChanged || $request->hasFile('profile_photo')) {
+            if ($phoneChanged) {
+                $after['mobile_number'] = 'updated';
+            }
             if ($request->hasFile('profile_photo')) {
                 $after['profile_photo'] = 'updated';
             }
@@ -1025,7 +1033,9 @@ class AuthController extends Controller
         }
 
         return redirect()->route('profile.show')
-            ->with('success', 'Profile updated.');
+            ->with('success', $user->role === 'volunteer' && $phoneChanged
+                ? 'Profile updated. SMS notifications were turned off because your mobile number changed; opt in again in Settings if you want to receive SMS.'
+                : 'Profile updated.');
     }
 
     /**

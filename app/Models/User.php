@@ -24,6 +24,7 @@ class User extends Authenticatable
         'role',
         'organization_id',
         'phone',
+        'sms_notifications_enabled',
         'representative_name',
         'contact_email',
         'address',
@@ -76,6 +77,7 @@ class User extends Authenticatable
             'membership_attended_at' => 'datetime',
             'verification_updated_at' => 'datetime',
             'notification_preferences' => 'array',
+            'sms_notifications_enabled' => 'boolean',
             'availability_schedule' => 'array',
             'password' => 'hashed',
         ];

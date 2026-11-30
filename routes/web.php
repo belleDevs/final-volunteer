@@ -80,7 +80,7 @@ Route::middleware(['auth'])->group(function () {
     // Partner Organization Group
     Route::prefix('org')->middleware('role:organization')->group(function () {
         Route::get('/dashboard', [OrgController::class, 'dashboard'])->name('org.dashboard');
-        Route::post('/notifications', [OrgController::class, 'sendNotification'])->name('org.notifications.send');
+        Route::post('/notifications', [OrgController::class, 'sendNotification'])->middleware('throttle:5,1')->name('org.notifications.send');
         Route::post('/notifications/read-all', [OrgController::class, 'readAllOrganizationNotices'])->name('org.notifications.read-all');
         Route::get('/notifications/{notification}/open', [OrgController::class, 'openOrganizationNotice'])->name('org.notifications.open');
         Route::post('/notifications/{notification}/read', [OrgController::class, 'readOrganizationNotice'])->name('org.notifications.read');

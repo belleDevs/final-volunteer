@@ -764,6 +764,43 @@
                                 <label for="notice-message" class="mb-1.5 block text-xs font-medium text-slate-500">Message</label>
                                 <textarea id="notice-message" name="message" required maxlength="1000" rows="4" placeholder="Write a short notice" class="w-full resize-none rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:outline-none focus:ring-1 focus:ring-jci-blue dark:border-slate-700 dark:bg-slate-950">{{ old('message') }}</textarea>
                             </div>
+                            <label class="flex items-start gap-2 rounded-xl border border-sky-100 bg-sky-50/70 p-3 text-sm text-slate-700 dark:border-sky-900/50 dark:bg-sky-950/20 dark:text-slate-200">
+                                <input type="checkbox" name="sms_notifications" value="1" @checked(old('sms_notifications')) class="mt-0.5 rounded border-slate-300 text-jci-blue focus:ring-jci-blue">
+                                <span><span class="block font-semibold">Also send by SMS</span><span class="block text-xs text-slate-500 dark:text-slate-400">Only use for recruitment, call-outs, or urgent and important volunteer updates.</span></span>
+                            </label>
+                            <div class="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                                <div>
+                                    <label for="notice-sms-type" class="mb-1.5 block text-xs font-medium text-slate-500">SMS purpose</label>
+                                    <select id="notice-sms-type" name="sms_type" class="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950">
+                                        @foreach(\App\Support\SmsAnnouncementService::CATEGORIES as $smsType => $smsLabel)
+                                            <option value="{{ $smsType }}" @selected(old('sms_type', 'recruitment') === $smsType)>{{ $smsLabel }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                                <div>
+                                    <p class="mb-1 text-xs font-medium text-slate-500">SMS recipients</p>
+                                    <p class="mb-2 text-[11px] text-slate-400">Select approved volunteers. SMS is only sent when they have a valid mobile number and have opted in. Task notices require an open task assignment.</p>
+                                    <div class="max-h-44 space-y-1 overflow-y-auto">
+                                        @forelse($smsRecipientCandidates as $smsVolunteer)
+                                            <label class="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
+                                                <span class="flex min-w-0 items-center gap-2">
+                                                    <input type="checkbox" name="sms_recipient_ids[]" value="{{ $smsVolunteer->id }}" @checked(in_array((string) $smsVolunteer->id, old('sms_recipient_ids', ($smsVolunteer->sms_notifications_enabled && filled($smsVolunteer->phone)) ? [(string) $smsVolunteer->id] : []), true)) class="rounded border-slate-300 text-jci-blue focus:ring-jci-blue">
+                                                    <span class="truncate text-slate-700 dark:text-slate-200">{{ $smsVolunteer->name }}</span>
+                                                </span>
+                                                <span class="shrink-0 text-[10px] {{ $smsVolunteer->sms_notifications_enabled && filled($smsVolunteer->phone) ? 'text-emerald-600' : 'text-slate-400' }}">
+                                                    {{ $smsVolunteer->sms_notifications_enabled ? (filled($smsVolunteer->phone) ? 'Opted in' : 'No mobile') : 'SMS off' }}
+                                                </span>
+                                            </label>
+                                        @empty
+                                            <p class="py-2 text-xs text-slate-400">No approved volunteers are linked to this organization yet.</p>
+                                        @endforelse
+                                    </div>
+                                </div>
+                                @unless(app(\App\Support\SmsTransport::class)->isConfigured())
+                                    <p class="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">SMS provider is not configured. Announcements will still appear in the volunteer platform and email, but no SMS will be sent.</p>
+                                @endunless
+                            </div>
+                            <input type="hidden" name="sms_idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                             <button type="submit" class="flex w-full items-center justify-center gap-2 rounded-xl bg-jci-blue py-2.5 text-sm font-semibold text-white hover:bg-jci-dark">
                                 <i class="fa-solid fa-paper-plane"></i> Send
                             </button>
@@ -789,6 +826,35 @@
                                 @endforeach
                                         </div>
                                     @endif
+                    </div>
+
+                    <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                        <div class="border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+                            <h2 class="text-base font-semibold text-slate-900 dark:text-white">SMS delivery status</h2>
+                            <p class="mt-1 text-xs text-slate-400">Only provider-confirmed delivery is counted as delivered.</p>
+                        </div>
+                        @if($smsAnnouncements->isEmpty())
+                            <p class="px-5 py-8 text-center text-sm text-slate-400">No SMS announcements yet.</p>
+                        @else
+                            <div class="max-h-80 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
+                                @foreach($smsAnnouncements as $smsAnnouncement)
+                                    <div class="px-5 py-3">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <p class="truncate text-sm font-medium text-slate-800 dark:text-slate-100">{{ $smsAnnouncement->title }}</p>
+                                            <span class="shrink-0 text-[11px] text-slate-400">{{ $smsAnnouncement->created_at->diffForHumans() }}</span>
+                                        </div>
+                                        <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                            {{ \Illuminate\Support\Str::headline($smsAnnouncement->status) }}
+                                            · {{ $smsAnnouncement->accepted_count }} accepted by IPROG
+                                            · {{ $smsAnnouncement->sms_delivered_count }} confirmed delivered
+                                        </p>
+                                        @if($smsAnnouncement->status === 'unconfirmed')
+                                            <p class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">IPROG reported completion, which does not confirm receipt on the volunteer's phone.</p>
+                                        @endif
+                                    </div>
+                                @endforeach
+                            </div>
+                        @endif
                     </div>
                 </div>
             </div>

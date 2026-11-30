@@ -28,10 +28,12 @@ use App\Support\PortalNotifier;
 use App\Models\Officer;
 use App\Models\OfficerAlbum;
 use App\Models\OrganizationNotice;
+use App\Models\SmsAnnouncement;
 use App\Support\RoleCatalog;
 use App\Support\VolunteerNotice;
 use App\Support\ReportFiles;
 use App\Support\ScheduleClock;
+use App\Support\SmsAnnouncementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -434,7 +436,9 @@ class OrgController extends Controller
         $issuedCertificates = collect();
         $certificateChoices = collect();
         $sentNotices = collect();
+        $smsAnnouncements = collect();
         $noticeRecipients = collect();
+        $smsRecipientCandidates = collect();
         $orgNotices = collect();
         $orgNoticeCounts = ['all' => 0, 'unread' => 0, 'event' => 0, 'task' => 0, 'volunteer' => 0, 'account' => 0, 'certificate' => 0, 'system' => 0];
         $orgNoticeBox = 'all';
@@ -449,7 +453,16 @@ class OrgController extends Controller
         $openGalleryEvent = null;
         if ($section === 'notifications') {
             $sentNotices = OrganizationNotice::where('organization_id', $orgId)->latest()->take(30)->get();
+            $smsAnnouncements = SmsAnnouncement::where('organization_id', $orgId)
+                ->withCount([
+                    'deliveries',
+                    'deliveries as sms_delivered_count' => fn ($query) => $query->where('status', 'delivered'),
+                ])
+                ->latest()
+                ->take(10)
+                ->get();
             $noticeRecipients = VolunteerNotice::linkedVolunteers($organization);
+            $smsRecipientCandidates = VolunteerNotice::smsRecipientCandidates($organization, 'event');
             $orgNoticeBox = $request->query('box') === 'unread' ? 'unread' : 'all';
             $orgNoticeCategory = (string) $request->query('category', '');
             $orgNoticeSearch = (string) $request->query('q', '');
@@ -578,7 +591,9 @@ class OrgController extends Controller
             'issuedCertificates',
             'certificateChoices',
             'sentNotices',
+            'smsAnnouncements',
             'noticeRecipients',
+            'smsRecipientCandidates',
             'orgNotices',
             'orgNoticeCounts',
             'orgNoticeBox',
@@ -1019,17 +1034,58 @@ class OrgController extends Controller
             'notice_type' => ['required', 'in:event,task,reminder'],
             'title' => ['required', 'string', 'max:120'],
             'message' => ['required', 'string', 'max:1000'],
+            'sms_notifications' => ['sometimes', 'boolean'],
+            'sms_type' => ['required_if:sms_notifications,1', 'nullable', 'string', \Illuminate\Validation\Rule::in(array_keys(SmsAnnouncementService::CATEGORIES))],
+            'sms_recipient_ids' => ['required_if:sms_notifications,1', 'array', 'min:1'],
+            'sms_recipient_ids.*' => ['integer', 'distinct'],
+            'sms_idempotency_key' => ['required_if:sms_notifications,1', 'uuid'],
         ]);
 
         $organization = Auth::user();
+        $smsCandidates = collect();
+        $selectedIds = [];
+        if ($request->boolean('sms_notifications')) {
+            $smsCandidates = VolunteerNotice::smsRecipientCandidates($organization, $data['notice_type']);
+            $candidateIds = $smsCandidates->modelKeys();
+            $selectedIds = array_map('intval', $data['sms_recipient_ids']);
+            if (array_diff($selectedIds, $candidateIds) !== []) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'sms_recipient_ids' => 'Choose SMS recipients from your approved volunteer list. Task notices can only go to volunteers with an open assigned task.',
+                ]);
+            }
+
+            $requiredNoticeType = match ($data['sms_type']) {
+                'time_sensitive_task' => 'task',
+                'important_announcement' => 'reminder',
+                default => 'event',
+            };
+            if ($data['notice_type'] !== $requiredNoticeType) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'sms_type' => 'Choose the matching notification type: Event for recruitment, call-outs, or event changes; Task for time-sensitive task assignments; Reminder for important announcements.',
+                ]);
+            }
+        }
+
         $result = VolunteerNotice::broadcast($organization, $data['notice_type'], $data['title'], $data['message']);
 
-        if ($result['recipients'] === 0) {
+        if ($result['recipients'] === 0 && !$request->boolean('sms_notifications')) {
             $error = $data['notice_type'] === 'task'
                 ? 'No volunteer has an open assigned task yet.'
                 : 'There are no approved volunteers to notify yet.';
 
             return redirect()->route('org.dashboard', ['section' => 'notifications'])->with('error', $error);
+        }
+
+        $smsResult = null;
+        if ($request->boolean('sms_notifications')) {
+            $smsResult = app(SmsAnnouncementService::class)->send(
+                $organization,
+                $data['sms_type'],
+                $data['title'],
+                $data['message'],
+                $smsCandidates->whereIn('id', $selectedIds)->values(),
+                $data['sms_idempotency_key']
+            );
         }
 
         AuditTrail::record([
@@ -1038,7 +1094,13 @@ class OrgController extends Controller
             'module' => 'Volunteers',
             'description' => 'Sent "'.$data['title'].'" to '.$result['recipients'].' volunteer'.($result['recipients'] === 1 ? '' : 's').'.',
             'subject_label' => $data['title'],
-            'new' => ['recipients' => $result['recipients'], 'emails' => $result['emails']],
+            'new' => [
+                'recipients' => $result['recipients'],
+                'emails' => $result['emails'],
+                'sms_accepted' => $smsResult['accepted'] ?? 0,
+                'sms_outcome_unknown' => $smsResult['unknown'] ?? 0,
+                'sms_type' => $smsResult ? $data['sms_type'] : null,
+            ],
         ]);
 
         $success = 'Notification posted for '.$result['recipients'].' volunteer'.($result['recipients'] === 1 ? '' : 's').' on the platform';
@@ -1048,6 +1110,26 @@ class OrgController extends Controller
             $success .= '. Email was not accepted: '.reset($result['failures']);
         } else {
             $success .= '. No registered email could be reached.';
+        }
+
+        if ($smsResult !== null) {
+            if ($smsResult['duplicate']) {
+                $success .= ' This SMS announcement was already processed and was not sent again.';
+            } elseif ($smsResult['accepted'] > 0) {
+                $success .= ' IPROG accepted '.$smsResult['accepted'].' SMS message'.($smsResult['accepted'] === 1 ? '' : 's').' for processing; delivery is not confirmed yet.';
+                if ($smsResult['not_sent'] > 0) {
+                    $success .= ' '.$smsResult['not_sent'].' eligible SMS message'.($smsResult['not_sent'] === 1 ? ' was' : 's were').' not accepted.';
+                }
+                if ($smsResult['unknown'] > 0) {
+                    $success .= ' '.$smsResult['unknown'].' SMS outcome'.($smsResult['unknown'] === 1 ? ' is' : 's are').' unknown; do not resend until status is checked.';
+                }
+            } elseif ($smsResult['eligible'] === 0) {
+                $success .= ' No selected volunteer met the SMS consent and valid mobile-number requirements; no SMS was sent.';
+            } elseif ($smsResult['unknown'] > 0) {
+                $success .= ' SMS delivery outcome is unknown; do not resend automatically. '.$smsResult['failure_message'];
+            } else {
+                $success .= ' SMS was not sent: '.$smsResult['failure_message'];
+            }
         }
 
         return redirect()->route('org.dashboard', ['section' => 'notifications'])->with('success', $success);

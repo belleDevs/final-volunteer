@@ -98,7 +98,7 @@
                         </div>
 
                         <div>
-                            <label class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Phone Number</label>
+                            <label class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Mobile Number</label>
                             <div class="relative">
                                 <span class="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400">
                                     <i class="fa-solid fa-phone text-xs"></i>
@@ -112,6 +112,7 @@
                             @enderror
                         </div>
                     </div>
+                    <p class="-mt-2 text-[10px] text-slate-400">SMS notifications are off by default. You can enable them later in Settings.</p>
 
                     <!-- Organization Affiliation -->
                     <div>

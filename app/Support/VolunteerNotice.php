@@ -261,6 +261,30 @@ class VolunteerNotice
         return self::recipients($organization, 'reminder');
     }
 
+    /**
+     * SMS announcements may reach volunteers without an email address.
+     */
+    public static function smsRecipientCandidates(User $organization, string $type): Collection
+    {
+        $volunteers = self::recipients($organization, 'reminder', false);
+
+        if ($type !== 'task') {
+            return $volunteers;
+        }
+
+        $eventIds = Event::where('organization_id', $organization->id)->pluck('id');
+        if ($eventIds->isEmpty()) {
+            return collect();
+        }
+
+        return $volunteers->filter(function (User $volunteer) use ($eventIds) {
+            return Assignment::where('user_id', $volunteer->id)
+                ->whereIn('event_id', $eventIds)
+                ->whereIn('status', ['pending', 'approved', 'assigned', 'submitted', 'in_progress'])
+                ->exists();
+        })->values();
+    }
+
     public static function mailIsReady(): bool
     {
         if (config('mail.default') === 'gmail_api') {
@@ -461,7 +485,7 @@ class VolunteerNotice
         return hash_equals($expected, $token);
     }
 
-    private static function recipients(User $organization, string $type): Collection
+    private static function recipients(User $organization, string $type, bool $requireEmail = true): Collection
     {
         $eventIds = Event::where('organization_id', $organization->id)->pluck('id');
         $assignedIds = $eventIds->isEmpty()
@@ -479,8 +503,9 @@ class VolunteerNotice
         $volunteers = User::where('role', 'volunteer')
             ->where('status', 'approved')
             ->where('organization_id', $organization->id)
-            ->whereNotNull('email')
-            ->where('email', '!=', '')
+            ->when($requireEmail, function ($query) {
+                $query->whereNotNull('email')->where('email', '!=', '');
+            })
             ->orderBy('name')
             ->get();
 

@@ -28,6 +28,14 @@ return [
         'gmail_refresh_token' => env('GMAIL_OAUTH_REFRESH_TOKEN'),
     ],
 
+    'sms' => [
+        'provider' => env('SMS_PROVIDER', 'none'),
+        'iprog' => [
+            'api_token' => env('IPROG_SMS_API_TOKEN'),
+            'timeout' => env('IPROG_SMS_TIMEOUT', 15),
+        ],
+    ],
+
     'ses' => [
         'key' => env('AWS_ACCESS_KEY_ID'),
         'secret' => env('AWS_SECRET_ACCESS_KEY'),

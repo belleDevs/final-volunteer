@@ -1227,6 +1227,7 @@ class VolunteerController extends Controller
                 $preferences[$key] = $request->boolean($key);
             }
             $volunteer->notification_preferences = $preferences;
+            $volunteer->sms_notifications_enabled = $request->boolean('sms_notifications_enabled');
             $volunteer->save();
 
             return redirect()->route('volunteer.dashboard', ['section' => 'settings'])

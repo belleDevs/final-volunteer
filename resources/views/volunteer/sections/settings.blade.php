@@ -67,7 +67,7 @@
         <input type="hidden" name="section" value="preferences">
         <div>
             <h2 class="text-sm font-semibold text-slate-900 dark:text-white">Notification preferences</h2>
-            <p class="mt-1 text-xs text-slate-400">Choose which notices appear in your bell and email.</p>
+            <p class="mt-1 text-xs text-slate-400">Choose which notices appear in your bell and email. SMS is optional and requires your consent.</p>
         </div>
         <div class="space-y-2.5">
             @foreach(['assignments' => 'Task assignments', 'events' => 'Event notices', 'certificates' => 'Certificates', 'reminders' => 'Reminders and other notices'] as $key => $label)
@@ -79,6 +79,13 @@
                 </label>
             @endforeach
         </div>
+        <label class="flex items-start gap-3 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-3 text-sm text-slate-700 dark:border-sky-900/50 dark:bg-sky-950/20 dark:text-slate-200">
+            <input type="checkbox" name="sms_notifications_enabled" value="1" @checked(old('sms_notifications_enabled', $volunteer->sms_notifications_enabled)) class="mt-0.5 rounded border-slate-300 text-jci-blue focus:ring-jci-blue">
+            <span>
+                <span class="block font-semibold">Enable SMS notifications</span>
+                <span class="mt-0.5 block text-xs text-slate-500 dark:text-slate-400">Only for recruitment and call-outs, urgent event changes, time-sensitive task assignments, and important volunteer announcements. You can turn this off anytime. Standard SMS charges may apply.</span>
+            </span>
+        </label>
         <button type="submit" class="rounded-xl bg-jci-blue px-4 py-2.5 text-sm font-semibold text-white hover:bg-jci-dark">Save preferences</button>
     </form>
 
