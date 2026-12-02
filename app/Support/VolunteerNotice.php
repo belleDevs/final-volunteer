@@ -6,10 +6,13 @@ use App\Mail\VolunteerNoticeMail;
 use App\Models\Assignment;
 use App\Models\Event;
 use App\Models\MembershipSeminar;
+use App\Models\OrganizationApplication;
 use App\Models\OrganizationNotice;
 use App\Models\Task;
 use App\Models\User;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 
@@ -20,14 +23,36 @@ class VolunteerNotice
      *
      * @return array{recipients: int, emails: int}
      */
-    public static function broadcast(User $organization, string $type, string $title, string $message): array
+    public static function broadcast(
+        User $organization,
+        string $type,
+        string $title,
+        string $message,
+        ?array $recipientIds = null,
+        array $channels = ['in_app', 'email']
+    ): array
     {
         $recipients = 0;
         $emails = 0;
         $addresses = [];
         $failures = [];
+        $emailPaused = false;
+        $volunteers = $recipientIds === null
+            ? self::recipients($organization, $type)
+            : self::notificationRecipientCandidates($organization, $type)
+                ->whereIn('id', $recipientIds)
+                ->values();
 
-        foreach (self::recipients($organization, $type) as $volunteer) {
+        if ($channels === []) {
+            $recipients = $volunteers->count();
+            if ($recipients > 0) {
+                self::record($organization, $type, $title, $message, $recipients, 0);
+            }
+
+            return ['recipients' => $recipients, 'emails' => 0, 'addresses' => [], 'failures' => []];
+        }
+
+        foreach ($volunteers as $volunteer) {
             $events = self::upcomingEvents($organization);
             $assignments = self::openAssignments($organization, $volunteer);
             if ($type === 'task' && $assignments->isEmpty()) {
@@ -37,11 +62,35 @@ class VolunteerNotice
             $recipients++;
             $address = trim((string) $volunteer->email);
             $error = null;
-            $delivered = self::deliver($volunteer, $organization, $type, $title, $message, $events, $assignments, null, null, $error);
+            $deliveryChannels = $channels;
+            if ($emailPaused && in_array('email', $deliveryChannels, true)) {
+                $deliveryChannels = array_values(array_diff($deliveryChannels, ['email']));
+                if ($address !== '') {
+                    $failures[$address] = 'Email was skipped because Gmail authorization failed for an earlier recipient.';
+                }
+            }
+            $pauseEmailDelivery = false;
+            $delivered = self::deliver(
+                $volunteer,
+                $organization,
+                $type,
+                $title,
+                $message,
+                $events,
+                $assignments,
+                null,
+                null,
+                $error,
+                false,
+                false,
+                $deliveryChannels,
+                $pauseEmailDelivery
+            );
+            $emailPaused = $emailPaused || $pauseEmailDelivery;
             if ($delivered) {
                 $emails++;
                 $addresses[] = $address;
-            } elseif ($address !== '') {
+            } elseif ($address !== '' && $error !== null) {
                 $failures[$address] = $error;
             }
         }
@@ -266,75 +315,72 @@ class VolunteerNotice
      */
     public static function smsRecipientCandidates(User $organization, string $type): Collection
     {
-        $volunteers = self::recipients($organization, 'reminder', false);
+        return self::notificationRecipientCandidates($organization, $type);
+    }
 
-        if ($type !== 'task') {
-            return $volunteers;
-        }
+    public static function notificationRecipientCandidates(User $organization, string $type = 'event'): Collection
+    {
+        $eventIds = Event::where('organization_id', $organization->id)->pluck('id');
+        $historicalVolunteerIds = $eventIds->isEmpty()
+            ? collect()
+            : Assignment::whereIn('event_id', $eventIds)->pluck('user_id')->filter()->unique();
+        $applicationVolunteerIds = OrganizationApplication::where('organization_id', $organization->id)
+            ->whereIn('status', ['pending', 'interview_scheduled', 'approved'])
+            ->pluck('user_id')
+            ->filter()
+            ->unique();
 
+        $volunteers = User::where('role', 'volunteer')
+            ->where('status', 'approved')
+            ->where(function ($query) use ($organization, $historicalVolunteerIds, $applicationVolunteerIds) {
+                $query->where('organization_id', $organization->id);
+                if ($historicalVolunteerIds->isNotEmpty()) {
+                    $query->orWhereIn('id', $historicalVolunteerIds);
+                }
+                if ($applicationVolunteerIds->isNotEmpty()) {
+                    $query->orWhereIn('id', $applicationVolunteerIds);
+                }
+            })
+            ->orderBy('name')
+            ->get();
+
+        return $type === 'task'
+            ? $volunteers->filter(fn (User $volunteer) => self::hasOpenTaskAssignment($organization, $volunteer))->values()
+            : $volunteers;
+    }
+
+    public static function hasOpenTaskAssignment(User $organization, User $volunteer): bool
+    {
         $eventIds = Event::where('organization_id', $organization->id)->pluck('id');
         if ($eventIds->isEmpty()) {
-            return collect();
+            return false;
         }
 
-        return $volunteers->filter(function (User $volunteer) use ($eventIds) {
-            return Assignment::where('user_id', $volunteer->id)
-                ->whereIn('event_id', $eventIds)
-                ->whereIn('status', ['pending', 'approved', 'assigned', 'submitted', 'in_progress'])
-                ->exists();
-        })->values();
+        return Assignment::where('user_id', $volunteer->id)
+            ->whereIn('event_id', $eventIds)
+            ->whereIn('status', ['pending', 'approved', 'assigned', 'submitted', 'in_progress'])
+            ->exists();
+    }
+
+    public static function isOrganizationVolunteer(User $organization, User $volunteer): bool
+    {
+        if ((int) $volunteer->organization_id === (int) $organization->id) {
+            return true;
+        }
+
+        return self::hasOrganizationAssignmentHistory($organization, $volunteer)
+    || OrganizationApplication::where('organization_id', $organization->id)
+        ->where('user_id', $volunteer->id)
+        ->whereIn('status', ['pending', 'interview_scheduled', 'approved'])
+        ->exists();
     }
 
     public static function mailIsReady(): bool
     {
-        if (config('mail.default') === 'gmail_api') {
-            return filled(config('services.google.gmail_client_id'))
-                && filled(config('services.google.gmail_client_secret'))
-                && filled(config('services.google.gmail_refresh_token'));
-        }
-
-        if (config('mail.default') === 'resend') {
-            return filled(config('services.resend.key'));
-        }
-
-        return config('mail.default') === 'smtp'
-            && filled(config('mail.mailers.smtp.host'))
-            && filled(config('mail.mailers.smtp.username'))
-            && filled(config('mail.mailers.smtp.password'))
-            && config('mail.mailers.smtp.host') !== '127.0.0.1';
-    }
-
-    /**
-     * Save a Gmail mailbox and use it for the next send in this request.
-     */
-    public static function connectGmail(string $address, string $password): void
-    {
-        $address = trim($address);
-        $password = preg_replace('/\s+/', '', trim($password)) ?? '';
-
-        self::writeEnv([
-            'MAIL_MAILER' => 'smtp',
-            'MAIL_HOST' => 'smtp.gmail.com',
-            'MAIL_PORT' => '587',
-            'MAIL_USERNAME' => $address,
-            'MAIL_PASSWORD' => $password,
-            'MAIL_ENCRYPTION' => 'tls',
-            'MAIL_FROM_ADDRESS' => $address,
-            'MAIL_FROM_NAME' => 'VolunteerHub',
-        ]);
-
-        config([
-            'mail.default' => 'smtp',
-            'mail.mailers.smtp.host' => 'smtp.gmail.com',
-            'mail.mailers.smtp.port' => 587,
-            'mail.mailers.smtp.encryption' => 'tls',
-            'mail.mailers.smtp.username' => $address,
-            'mail.mailers.smtp.password' => $password,
-            'mail.from.address' => $address,
-            'mail.from.name' => 'VolunteerHub',
-        ]);
-
-        Mail::purge('smtp');
+        return config('mail.default') === 'gmail_api'
+            && filled(config('services.google.gmail_client_id'))
+            && filled(config('services.google.gmail_client_secret'))
+            && filled(config('services.google.gmail_refresh_token'));
     }
 
     private static function deliver(
@@ -350,9 +396,11 @@ class VolunteerNotice
         ?string &$error = null,
         bool $forcePortal = false,
         bool $forceEmail = false,
+        array $channels = ['in_app', 'email'],
+        bool &$pauseEmailDelivery = false,
     ): bool {
         $error = null;
-        $wantsNotice = $forceEmail || $volunteer->wantsVolunteerNotice($type);
+        $wantsNotice = $volunteer->wantsVolunteerNotice($type);
 
         $section = match ($type) {
             'task' => 'tasks',
@@ -365,7 +413,7 @@ class VolunteerNotice
         $emailPortalUrl = route('email.continue', ['section' => $section]);
 
         // Assignment changes should always appear in the portal inbox even if email is opted out.
-        if ($forcePortal || $wantsNotice) {
+        if ($forcePortal || (in_array('in_app', $channels, true) && $wantsNotice)) {
             PortalNotifier::send(
                 (int) $volunteer->id,
                 $title,
@@ -380,7 +428,11 @@ class VolunteerNotice
             );
         }
 
-        if (! $wantsNotice && ! $forceEmail) {
+        if (
+            ! in_array('email', $channels, true)
+            || (! $wantsNotice && ! $forceEmail)
+            || ! $volunteer->wantsEmailNotifications()
+        ) {
             return false;
         }
 
@@ -401,29 +453,27 @@ class VolunteerNotice
                 $emailPortalUrl,
             );
 
-            $from = filter_var($organization->email, FILTER_VALIDATE_EMAIL)
-                ? $organization->email
-                : 'org@volunteerhub.ph';
-
-            $smtpError = null;
             if (self::mailIsReady()) {
                 try {
                     Mail::to($address)->send($mail);
                     $emailed = true;
                 } catch (\Throwable $exception) {
-                    report($exception);
-                    $smtpError = $exception->getMessage();
-                }
-            }
+                    $invalidGoogleGrant = $exception instanceof RequestException
+                        && $exception->response->status() === 400
+                        && $exception->response->json('error') === 'invalid_grant';
 
-            if (! $emailed) {
-                try {
-                    RegisteredMailbox::send($address, $title, $mail->render(), $from, $organization->name);
-                    $emailed = true;
-                } catch (\Throwable $exception) {
-                    report($exception);
-                    $error = self::deliveryError($smtpError, $exception->getMessage());
+                    Log::warning('Volunteer notice email delivery failed.', [
+                        'type' => $type,
+                        'exception' => $exception::class,
+                        'invalid_google_grant' => $invalidGoogleGrant,
+                    ]);
+                    $pauseEmailDelivery = $invalidGoogleGrant;
+                    $error = $invalidGoogleGrant
+                        ? 'Gmail authorization failed. Reauthorize Gmail and update GMAIL_OAUTH_REFRESH_TOKEN in Railway.'
+                        : 'VolunteerHub could not send the email. Check the email configuration or try again later.';
                 }
+            } else {
+                $error = 'VolunteerHub email delivery is not configured.';
             }
         } else {
             $error = 'No email address is saved on this account.';
@@ -516,6 +566,13 @@ class VolunteerNotice
         return $volunteers->filter(function (User $volunteer) use ($organization) {
             return self::openAssignments($organization, $volunteer)->isNotEmpty();
         })->values();
+    }
+
+    private static function hasOrganizationAssignmentHistory(User $organization, User $volunteer): bool
+    {
+        return Assignment::where('user_id', $volunteer->id)
+            ->whereHas('event', fn ($query) => $query->where('organization_id', $organization->id))
+            ->exists();
     }
 
     private static function members(User $organization): Collection
@@ -619,48 +676,7 @@ class VolunteerNotice
         return implode(' ', array_filter($parts));
     }
 
-    private static function deliveryError(?string $smtpError, string $directError): string
-    {
-        $smtp = $smtpError ?? '';
-        if (str_contains($smtp, '535') || str_contains($smtp, 'BadCredentials')) {
-            return 'Google rejected the sign-in for the sending Gmail account. The notice is addressed to the volunteer\'s registered email, and it will be delivered after that app password is accepted.';
-        }
 
-        if (str_contains($directError, 'NotAuthorized') || str_contains($directError, 'IPv6Auth')) {
-            return 'The volunteer address is correct, but Gmail will not accept mail from this computer until a sending account signs in with an app password.';
-        }
-
-        return trim($directError);
-    }
-
-    private static function writeEnv(array $values): void
-    {
-        $path = base_path('.env');
-        $contents = file_get_contents($path);
-        if ($contents === false) {
-            return;
-        }
-
-        foreach ($values as $key => $value) {
-            $line = $key.'='.self::quoteEnv((string) $value);
-            if (preg_match('/^'.preg_quote($key, '/').'=.*/m', $contents)) {
-                $contents = preg_replace('/^'.preg_quote($key, '/').'=.*/m', $line, $contents, 1);
-            } else {
-                $contents = rtrim($contents).PHP_EOL.$line.PHP_EOL;
-            }
-        }
-
-        file_put_contents($path, $contents);
-    }
-
-    private static function quoteEnv(string $value): string
-    {
-        if ($value === '' || preg_match('/[\s#="]/', $value)) {
-            return '"'.str_replace('"', '\\"', $value).'"';
-        }
-
-        return $value;
-    }
 
     private static function record(User $organization, string $type, string $title, string $message, int $recipients, int $emails): void
     {
