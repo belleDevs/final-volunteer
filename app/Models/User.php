@@ -209,6 +209,14 @@ class User extends Authenticatable
 
         return !array_key_exists($key, $preferences) || (bool) $preferences[$key];
     }
+
+    public function wantsEmailNotifications(): bool
+    {
+        $preferences = $this->notification_preferences ?? [];
+
+        return !array_key_exists('email', $preferences) || (bool) $preferences['email'];
+    }
+
     public function assignments()
     {
         return $this->hasMany(Assignment::class);
